@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Business Scraper</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    .drop-zone-active { border-color: #3b82f6 !important; background-color: #eff6ff !important; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { animation: spin 1s linear infinite; }
+    th { position: sticky; top: 0; z-index: 1; }
+    .tooltip { position: relative; }
+    .tooltip:hover .tooltip-text {
+      visibility: visible; opacity: 1;
+    }
+    .tooltip-text {
+      visibility: hidden; opacity: 0;
+      background: #1e293b; color: #fff; font-size: 11px;
+      border-radius: 4px; padding: 4px 8px;
+      position: absolute; bottom: 125%; left: 50%;
+      transform: translateX(-50%);
+      white-space: nowrap; transition: opacity 0.15s;
+      z-index: 50; pointer-events: none;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 min-h-screen">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+    const API = '';  // same origin
+
+    // ── Icons (inline SVG) ──────────────────────────────────────────────────
+    const Icon = ({ name, cls = 'w-4 h-4' }) => {
+      const paths = {
+        upload: 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12',
+        check:  'M5 13l4 4L19 7',
+        x:      'M6 18L18 6M6 6l12 12',
+        minus:  'M18 12H6',
+        spin:   'M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15',
+        download:'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4',
+        info:   'M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
+        trash:  'M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16',
+      };
+      return (
+        <svg xmlns="http://www.w3.org/2000/svg" className={cls} fill="none"
+             viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d={paths[name]} />
+        </svg>
+      );
+    };
+
+    // ── Status badge ────────────────────────────────────────────────────────
+    const StatusBadge = ({ status }) => {
+      const cfg = {
+        complete: { bg: 'bg-green-100 text-green-800', label: 'Complete' },
+        partial:  { bg: 'bg-yellow-100 text-yellow-800', label: 'Partial' },
+        failed:   { bg: 'bg-red-100 text-red-800', label: 'Failed' },
+        pending:  { bg: 'bg-slate-100 text-slate-600', label: 'Pending' },
+      }[status] || { bg: 'bg-slate-100 text-slate-600', label: status };
+      return (
+        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${cfg.bg}`}>
+          {cfg.label}
+        </span>
+      );
+    };
+
+    // ── Source label helpers ─────────────────────────────────────────────────
+    const sourceLabel = (url) => {
+      if (!url) return null;
+      if (url === 'google_maps') return 'Google Maps';
+      if (url.includes('facebook.com')) return 'Facebook';
+      try {
+        const u = new URL(url);
+        const path = u.pathname.replace(/\/$/, '');
+        if (!path) return 'Website';
+        const segment = path.split('/').filter(Boolean).pop() || '';
+        return segment
+          ? segment.charAt(0).toUpperCase() + segment.slice(1).replace(/-/g, ' ')
+          : 'Website';
+      } catch (_) {}
+      return 'Website';
+    };
+
+    const SOURCE_COLORS = {
+      'Facebook':    'bg-indigo-100 text-indigo-700',
+      'Google Maps': 'bg-green-100 text-green-700',
+      'Website':     'bg-blue-100 text-blue-700',
+    };
+    const sourceColor = (label) =>
+      SOURCE_COLORS[label] || 'bg-slate-100 text-slate-600';
+
+    const SourcesBadges = ({ sources }) => {
+      if (!sources) return <span className="text-slate-300 select-none">—</span>;
+      const seen = new Map(); // label → array of fields
+      const fieldOrder = ['name', 'phone', 'email', 'address'];
+      fieldOrder.forEach(field => {
+        const url = sources[field];
+        if (!url) return;
+        const label = sourceLabel(url);
+        if (!label) return;
+        if (!seen.has(label)) seen.set(label, []);
+        seen.get(label).push(field);
+      });
+      if (seen.size === 0) return <span className="text-slate-300 select-none">—</span>;
+      return (
+        <div className="flex flex-wrap gap-1">
+          {Array.from(seen.entries()).map(([label, fields]) => (
+            <span
+              key={label}
+              title={`Fields: ${fields.join(', ')}`}
+              className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${sourceColor(label)}`}
+            >
+              {label}
+            </span>
+          ))}
+        </div>
+      );
+    };
+
+    const FailureReason = ({ result }) => {
+      if (result.status === 'complete') return <span className="text-slate-300 select-none">—</span>;
+      if (result.status === 'failed' && result.error) {
+        return <span className="text-red-600 text-xs">{result.error}</span>;
+      }
+      if (result.status === 'partial') {
+        const missing = ['business_name', 'phone', 'email', 'address']
+          .filter(f => !result[f])
+          .map(f => ({ business_name: 'Name', phone: 'Phone', email: 'Email', address: 'Address' }[f]));
+        return (
+          <span className="text-yellow-700 text-xs">
+            Missing: {missing.join(', ')}
+          </span>
+        );
+      }
+      return <span className="text-slate-300 select-none">—</span>;
+    };
+
+    // ── Field cell with source tooltip ──────────────────────────────────────
+    const FieldCell = ({ value, source }) => {
+      if (!value) {
+        return <span className="text-slate-300 select-none">—</span>;
+      }
+      const short = source
+        ? source.replace(/^https?:\/\/(www\.)?/, '').substring(0, 40) + (source.length > 50 ? '…' : '')
+        : null;
+      return (
+        <span className="tooltip">
+          <span className="text-slate-800">{value}</span>
+          {source && (
+            <span className="tooltip-text">
+              Source: {short}
+            </span>
+          )}
+        </span>
+      );
+    };
+
+    // ── Drop zone ────────────────────────────────────────────────────────────
+    const DropZone = ({ onFile }) => {
+      const [active, setActive] = useState(false);
+      const ref = useRef(null);
+
+      const handle = (e) => {
+        e.preventDefault();
+        setActive(false);
+        const file = e.dataTransfer?.files[0] || e.target.files[0];
+        if (file) onFile(file);
+      };
+
+      return (
+        <div
+          ref={ref}
+          onDragOver={e => { e.preventDefault(); setActive(true); }}
+          onDragLeave={() => setActive(false)}
+          onDrop={handle}
+          onClick={() => ref.current.querySelector('input').click()}
+          className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors
+            ${active ? 'drop-zone-active' : 'border-slate-300 hover:border-blue-400 hover:bg-blue-50'}`}
+        >
+          <input type="file" accept=".csv,.txt" className="hidden" onChange={handle} />
+          <div className="flex flex-col items-center gap-2 text-slate-500">
+            <Icon name="upload" cls="w-8 h-8 text-slate-400" />
+            <p className="font-medium">Drop a CSV or TXT file here</p>
+            <p className="text-sm">One domain per line — or click to browse</p>
+          </div>
+        </div>
+      );
+    };
+
+    // ── Progress bar ─────────────────────────────────────────────────────────
+    const ProgressBar = ({ value, max }) => {
+      const pct = max > 0 ? Math.round((value / max) * 100) : 0;
+      return (
+        <div className="space-y-1">
+          <div className="flex justify-between text-sm text-slate-500">
+            <span>{value} of {max} domains</span>
+            <span>{pct}%</span>
+          </div>
+          <div className="w-full bg-slate-200 rounded-full h-2.5 overflow-hidden">
+            <div
+              className="h-2.5 bg-blue-500 rounded-full transition-all duration-500"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+      );
+    };
+
+    // ── Results table ─────────────────────────────────────────────────────────
+    const ResultsTable = ({ results, jobId }) => {
+      const [filter, setFilter] = useState('all');
+      const filtered = results.filter(r => filter === 'all' || r.status === filter);
+      const counts = results.reduce((a, r) => {
+        a[r.status] = (a[r.status] || 0) + 1;
+        return a;
+      }, {});
+
+      return (
+        <div className="space-y-3">
+          {/* Filter tabs + download button */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex gap-2 flex-wrap">
+              {[['all', 'All', 'bg-slate-700'], ['complete', 'Complete', 'bg-green-600'],
+                ['partial', 'Partial', 'bg-yellow-500'], ['failed', 'Failed', 'bg-red-500']].map(([key, label, color]) => (
+                <button
+                  key={key}
+                  onClick={() => setFilter(key)}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-colors
+                    ${filter === key
+                      ? `${color} text-white`
+                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}`}
+                >
+                  {label}
+                  {key !== 'all' && counts[key] ? ` (${counts[key]})` : key === 'all' ? ` (${results.length})` : ''}
+                </button>
+              ))}
+            </div>
+            <a
+              href={`/api/jobs/${jobId}/export`}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700
+                         text-white text-xs font-semibold rounded-lg transition-colors shrink-0"
+            >
+              <Icon name="download" cls="w-3.5 h-3.5" />
+              Download CSV
+            </a>
+          </div>
+
+          {/* Table */}
+          <div className="overflow-auto rounded-xl border border-slate-200 shadow-sm max-h-[60vh]">
+            <table className="min-w-full text-sm">
+              <thead className="bg-slate-100 text-slate-600 text-xs uppercase tracking-wider">
+                <tr>
+                  {['Domain', 'Business Name', 'Phone', 'Email', 'Street Address', 'City', 'State', 'Zip', 'Status', 'Failure Reason', 'Sources'].map(h => (
+                    <th key={h} className="px-4 py-3 text-left font-semibold whitespace-nowrap bg-slate-100">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={11} className="text-center py-8 text-slate-400">
+                      No results in this category yet.
+                    </td>
+                  </tr>
+                )}
+                {filtered.map((r, i) => (
+                  <tr key={i} className="hover:bg-slate-50 transition-colors">
+                    <td className="px-4 py-3 font-mono text-xs text-blue-600 whitespace-nowrap">
+                      {r.domain}
+                    </td>
+                    <td className="px-4 py-3 max-w-[180px] truncate">
+                      <FieldCell value={r.business_name} source={r.sources?.name} />
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <FieldCell value={r.phone} source={r.sources?.phone} />
+                    </td>
+                    <td className="px-4 py-3 max-w-[200px] truncate">
+                      <FieldCell value={r.email} source={r.sources?.email} />
+                    </td>
+                    <td className="px-4 py-3 max-w-[220px] truncate">
+                      <FieldCell value={r.street} source={r.sources?.address} />
+                    </td>
+                    <td className="px-4 py-3 max-w-[140px] truncate">
+                      <FieldCell value={r.city} source={null} />
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <FieldCell value={r.state} source={null} />
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <FieldCell value={r.zip} source={null} />
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <StatusBadge status={r.status} />
+                    </td>
+                    <td className="px-4 py-3 max-w-[200px]">
+                      <FailureReason result={r} />
+                    </td>
+                    <td className="px-4 py-3 min-w-[140px]">
+                      <SourcesBadges sources={r.sources} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {filtered.length > 0 && (
+            <p className="text-xs text-slate-400 text-right">
+              Showing {filtered.length} of {results.length} results · Hover field values to see source URL · Hover source badges to see which fields they provided
+            </p>
+          )}
+        </div>
+      );
+    };
+
+    // ── Main App ──────────────────────────────────────────────────────────────
+    function App() {
+      const [file, setFile]           = useState(null);
+      const [textInput, setTextInput] = useState('');
+      const [jobId, setJobId]         = useState(null);
+      const [job, setJob]             = useState(null);
+      const [error, setError]         = useState('');
+      const [submitting, setSubmitting] = useState(false);
+      const pollRef = useRef(null);
+
+      // ── Poll job status ──
+      const pollJob = useCallback(async (id) => {
+        try {
+          const res = await fetch(`${API}/api/jobs/${id}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          setJob(data);
+          if (data.status !== 'processing') {
+            clearInterval(pollRef.current);
+            pollRef.current = null;
+          }
+        } catch (e) {
+          console.error('Poll error:', e);
+        }
+      }, []);
+
+      useEffect(() => {
+        if (jobId) {
+          pollJob(jobId);
+          pollRef.current = setInterval(() => pollJob(jobId), 2000);
+        }
+        return () => clearInterval(pollRef.current);
+      }, [jobId, pollJob]);
+
+      // ── Submit ──
+      const handleSubmit = async () => {
+        setError('');
+        setJob(null);
+        setJobId(null);
+
+        const domainsFromText = textInput.trim()
+          .split('\n')
+          .map(l => l.trim())
+          .filter(Boolean);
+
+        if (!file && domainsFromText.length === 0) {
+          setError('Please upload a CSV file or paste at least one domain.');
+          return;
+        }
+
+        setSubmitting(true);
+        try {
+          const form = new FormData();
+          if (file) {
+            form.append('file', file);
+          } else {
+            form.append('domains_text', textInput.trim());
+          }
+
+          const res = await fetch(`${API}/api/scrape`, { method: 'POST', body: form });
+          if (!res.ok) {
+            const body = await res.json().catch(() => ({}));
+            throw new Error(body.detail || `Server error ${res.status}`);
+          }
+          const data = await res.json();
+          setJobId(data.job_id);
+        } catch (e) {
+          setError(e.message);
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      // ── Reset ──
+      const reset = () => {
+        clearInterval(pollRef.current);
+        setFile(null);
+        setTextInput('');
+        setJobId(null);
+        setJob(null);
+        setError('');
+      };
+
+      const isRunning = job?.status === 'processing';
+      const isDone = job && job.status !== 'processing';
+
+      return (
+        <div className="max-w-7xl mx-auto px-4 py-8 space-y-6">
+          {/* Header */}
+          <div className="flex items-center justify-between">
+            <div>
+              <h1 className="text-2xl font-bold text-slate-900">Business Scraper</h1>
+              <p className="text-sm text-slate-500 mt-0.5">
+                Upload a list of domains to extract business name, phone, email, and address
+              </p>
+            </div>
+            {(jobId || error) && (
+              <button
+                onClick={reset}
+                className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 transition-colors"
+              >
+                <Icon name="trash" cls="w-4 h-4" />
+                New Job
+              </button>
+            )}
+          </div>
+
+          {/* Upload panel (show only when no job running/done) */}
+          {!jobId && (
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-5">
+              <DropZone onFile={(f) => { setFile(f); setTextInput(''); }} />
+
+              {file ? (
+                <div className="flex items-center gap-2 px-3 py-2 bg-blue-50 border border-blue-200 rounded-lg text-sm text-blue-700">
+                  <Icon name="check" cls="w-4 h-4 text-blue-500 shrink-0" />
+                  <span className="font-medium truncate">{file.name}</span>
+                  <button onClick={() => setFile(null)} className="ml-auto text-blue-400 hover:text-blue-600">
+                    <Icon name="x" cls="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-3 text-slate-400 text-sm">
+                    <div className="flex-1 h-px bg-slate-200" />
+                    <span>or paste domains below</span>
+                    <div className="flex-1 h-px bg-slate-200" />
+                  </div>
+                  <textarea
+                    value={textInput}
+                    onChange={e => setTextInput(e.target.value)}
+                    placeholder={"example.com\nsmithplumbing.com\nmainstreetbakery.net"}
+                    rows={6}
+                    className="w-full border border-slate-200 rounded-xl px-4 py-3 text-sm font-mono
+                               focus:outline-none focus:ring-2 focus:ring-blue-300 resize-none placeholder-slate-300"
+                  />
+                </>
+              )}
+
+              {error && (
+                <p className="text-sm text-red-600 flex items-center gap-1.5">
+                  <Icon name="x" cls="w-4 h-4 shrink-0" /> {error}
+                </p>
+              )}
+
+              <button
+                onClick={handleSubmit}
+                disabled={submitting}
+                className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700
+                           disabled:bg-blue-300 text-white font-semibold py-3 rounded-xl transition-colors"
+              >
+                {submitting
+                  ? <><Icon name="spin" cls="w-4 h-4 spin" /> Starting…</>
+                  : <><Icon name="upload" cls="w-4 h-4" /> Start Scraping</>}
+              </button>
+            </div>
+          )}
+
+          {/* Job progress */}
+          {job && (
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-5">
+              {/* Status bar */}
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  {isRunning
+                    ? <Icon name="spin" cls="w-5 h-5 spin text-blue-500" />
+                    : job.status === 'completed'
+                      ? <Icon name="check" cls="w-5 h-5 text-green-500" />
+                      : <Icon name="x" cls="w-5 h-5 text-red-500" />}
+                  <span className="font-semibold text-slate-700">
+                    {isRunning ? 'Scraping in progress…' : job.status === 'completed' ? 'Scraping complete' : 'Job failed'}
+                  </span>
+                </div>
+                </div>
+
+              {/* Progress bar */}
+              <ProgressBar value={job.processed} max={job.total} />
+
+              {/* Summary chips */}
+              {job.results?.length > 0 && (() => {
+                const counts = { complete: 0, partial: 0, failed: 0 };
+                job.results.forEach(r => { if (counts[r.status] !== undefined) counts[r.status]++; });
+                return (
+                  <div className="flex gap-3 flex-wrap text-sm">
+                    <span className="flex items-center gap-1 text-green-700">
+                      <Icon name="check" cls="w-3.5 h-3.5" /> {counts.complete} complete
+                    </span>
+                    <span className="flex items-center gap-1 text-yellow-700">
+                      <Icon name="minus" cls="w-3.5 h-3.5" /> {counts.partial} partial
+                    </span>
+                    <span className="flex items-center gap-1 text-red-600">
+                      <Icon name="x" cls="w-3.5 h-3.5" /> {counts.failed} failed
+                    </span>
+                  </div>
+                );
+              })()}
+
+              {/* Results table */}
+              {job.results?.length > 0 && <ResultsTable results={job.results} jobId={jobId} />}
+
+              {/* Empty state while first domain is processing */}
+              {isRunning && job.processed === 0 && (
+                <p className="text-center text-slate-400 py-6 text-sm">
+                  Fetching first domain…
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* How-to note */}
+          {!jobId && (
+            <p className="text-center text-xs text-slate-400">
+              CSV format: one domain per row, first column. Header row is auto-detected and skipped.
+              Hover results for source URLs · Google Maps lookup requires{' '}
+              <code className="bg-slate-100 px-1 rounded">GOOGLE_API_KEY</code> in <code className="bg-slate-100 px-1 rounded">.env</code>
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>

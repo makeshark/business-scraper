@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import fastapi; import uvicorn; import httpx; import bs4; import lxml; import multipart; import dotenv; import aiofiles; print\\(''All imports OK''\\)\")",
+      "Bash(.venv/bin/python -c \"import fastapi; import uvicorn; import httpx; import bs4; import lxml; import multipart; import dotenv; import aiofiles; print\\(''All imports OK''\\)\")",
+      "Bash(../.venv/bin/python -m py_compile main.py)",
+      "Bash(../.venv/bin/python -m py_compile scraper.py)",
+      "Bash(../.venv/bin/python -c \"import sys; sys.path.insert\\(0, ''.''\\); from main import app; print\\(''App imported OK''\\)\")",
+      "Bash(kill %1)",
+      "Bash(pkill -f \"uvicorn main:app\")"
+    ]
+  }
+}
